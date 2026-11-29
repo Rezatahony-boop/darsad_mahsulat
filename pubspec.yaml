@@ -1,0 +1,23 @@
+name: darsad_mahsulat
+description: سامانه درصد محصولات
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  shared_preferences: ^2.3.5
+  fl_chart: ^0.69.2
+  image_picker: ^1.1.2
+  file_picker: ^8.1.7
+  share_plus: ^10.1.4
+  path_provider: ^2.1.5
+  excel: ^4.0.6
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/
