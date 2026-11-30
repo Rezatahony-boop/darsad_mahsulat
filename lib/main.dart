@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:excel/excel.dart' as xl;
 import 'package:file_picker/file_picker.dart';
@@ -9,6 +10,10 @@ import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:local_auth/local_auth.dart';
+import 'package:open_filex/open_filex.dart';
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -238,6 +243,7 @@ class DB extends ChangeNotifier {
   String pass = '';
   String? photo;
   bool autoClock = true;
+  bool bio = false;
   DateTime? mBase, mSet;
   late SharedPreferences sp;
 
@@ -254,6 +260,7 @@ class DB extends ChangeNotifier {
     pass = sp.getString('pass') ?? '';
     photo = sp.getString('photo');
     autoClock = sp.getBool('auto') ?? true;
+    bio = sp.getBool('bio') ?? false;
     final b = sp.getString('mbase');
     final s = sp.getString('mset');
     if (b != null && s != null) {
@@ -273,6 +280,7 @@ class DB extends ChangeNotifier {
       sp.setString('photo', photo!);
     }
     sp.setBool('auto', autoClock);
+    sp.setBool('bio', bio);
     if (mBase != null && mSet != null) {
       sp.setString('mbase', mBase!.toIso8601String());
       sp.setString('mset', mSet!.toIso8601String());
@@ -333,6 +341,28 @@ class DB extends ChangeNotifier {
 }
 
 final db = DB();
+
+class Bio {
+  static final _a = LocalAuthentication();
+  static Future<bool> supported() async {
+    try {
+      return await _a.isDeviceSupported();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> auth(String reason) async {
+    try {
+      return await _a.authenticate(
+        localizedReason: reason,
+        options: const AuthenticationOptions(stickyAuth: true, biometricOnly: false),
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+}
 
 // ───────────────────────── ابزارهای رابط ─────────────────────────
 void toast(BuildContext c, String m) {
@@ -471,31 +501,79 @@ String reportText(String title, List<Store> s) {
   return b.toString();
 }
 
-Future<void> exportExcel(BuildContext ctx, String title, List<Store> s) async {
+String fname(String t) => t.replaceAll(RegExp(r'[\\/:*?"<>|]'), '-').replaceAll(' ', '_');
+
+/// اول در حافظه‌ی گوشی ذخیره می‌شود، بعد برای بررسی/پرینت باز می‌شود
+Future<void> saveAndOpen(BuildContext ctx, String base, String ext, List<int> bytes) async {
+  final data = Uint8List.fromList(bytes);
+  final dir = await getTemporaryDirectory();
+  final tmp = File('${dir.path}/$base.$ext');
+  await tmp.writeAsBytes(data, flush: true);
+  String? saved;
+  try {
+    saved = await FilePicker.platform.saveFile(dialogTitle: 'ذخیره فایل در گوشی', fileName: '$base.$ext', bytes: data);
+  } catch (_) {}
+  if (ctx.mounted) toast(ctx, saved == null ? 'ذخیره در گوشی انجام نشد یا لغو شد' : 'فایل در گوشی ذخیره شد');
+  final r = await OpenFilex.open(tmp.path);
+  if (r.type != ResultType.done && ctx.mounted) toast(ctx, 'برنامه‌ای برای باز کردن فایل پیدا نشد');
+}
+
+List<String> _hdr() => ['شماره', 'نام فروشگاه', 'نام عامل', 'کد عامل', 'تاریخ', ...db.cats];
+
+List<String> _row(int i, Store st) => [
+      fa(i + 1),
+      st.name,
+      st.agent,
+      fa(st.code),
+      jNum(DateTime.parse(st.date)),
+      ...db.cats.map((c) {
+        final x = st.v[c];
+        return (x == null || x <= 0) ? 'موجود نبود' : fmtN(x);
+      }),
+    ];
+
+List<List<String>> _summaryRows(List<Store> s) => [
+      ['محصول', 'میانگین درصد', 'تعداد حضور', 'کل بازرسی'],
+      for (final c in db.cats)
+        [
+          c,
+          calc(s, c).avg == null ? '—' : fmtN(calc(s, c).avg!),
+          fa(calc(s, c).present),
+          fa(s.length),
+        ],
+    ];
+
+Future<void> exportExcel(BuildContext ctx, String title, List<Store> s, {bool summary = true}) async {
   try {
     final ex = xl.Excel.createExcel();
-    ex.rename('Sheet1', 'خلاصه');
-    final a = ex['خلاصه'];
-    a.appendRow([xl.TextCellValue(title)]);
-    a.appendRow([xl.TextCellValue('محصول'), xl.TextCellValue('میانگین درصد'), xl.TextCellValue('تعداد حضور'), xl.TextCellValue('کل بازرسی')]);
-    for (final c in db.cats) {
-      final st = calc(s, c);
-      a.appendRow([
-        xl.TextCellValue(c),
-        st.avg == null ? xl.TextCellValue('—') : xl.DoubleCellValue(double.parse(st.avg!.toStringAsFixed(1))),
-        xl.IntCellValue(st.present),
-        xl.IntCellValue(st.total),
-      ]);
+    var first = true;
+    xl.Sheet sheet(String name) {
+      if (first) {
+        ex.rename('Sheet1', name);
+        first = false;
+      }
+      return ex[name];
     }
-    final b = ex['فروشگاه ها'];
-    b.appendRow([
-      xl.TextCellValue('شماره'),
-      xl.TextCellValue('نام فروشگاه'),
-      xl.TextCellValue('نام عامل'),
-      xl.TextCellValue('کد عامل'),
-      xl.TextCellValue('تاریخ'),
-      ...db.cats.map((c) => xl.TextCellValue(c)),
-    ]);
+
+    if (summary) {
+      final a = sheet('خلاصه');
+      a.appendRow([xl.TextCellValue(title)]);
+      a.appendRow([xl.TextCellValue('محصول'), xl.TextCellValue('میانگین درصد'), xl.TextCellValue('تعداد حضور'), xl.TextCellValue('کل بازرسی')]);
+      for (final c in db.cats) {
+        final st = calc(s, c);
+        a.appendRow([
+          xl.TextCellValue(c),
+          st.avg == null ? xl.TextCellValue('—') : xl.DoubleCellValue(double.parse(st.avg!.toStringAsFixed(1))),
+          xl.IntCellValue(st.present),
+          xl.IntCellValue(st.total),
+        ]);
+      }
+      for (var i = 0; i < 4; i++) {
+        a.setColumnWidth(i, 22);
+      }
+    }
+    final b = sheet('فروشگاه ها');
+    b.appendRow(_hdr().map((e) => xl.TextCellValue(e)).toList());
     for (var i = 0; i < s.length; i++) {
       final st = s[i];
       b.appendRow([
@@ -510,20 +588,59 @@ Future<void> exportExcel(BuildContext ctx, String title, List<Store> s) async {
         }),
       ]);
     }
-    for (var i = 0; i < 4; i++) {
-      a.setColumnWidth(i, 22);
-    }
     for (var i = 0; i < 5 + db.cats.length; i++) {
       b.setColumnWidth(i, 22);
     }
     final bytes = ex.encode();
     if (bytes == null) throw Exception('encode');
-    final dir = await getTemporaryDirectory();
-    final f = File('${dir.path}/report_${DateTime.now().millisecondsSinceEpoch}.xlsx');
-    await f.writeAsBytes(bytes);
-    await Share.shareXFiles([XFile(f.path)], text: title);
+    if (!ctx.mounted) return;
+    await saveAndOpen(ctx, fname(summary ? title : '$title-لیست'), 'xlsx', bytes);
   } catch (e) {
-    if (ctx.mounted) toast(ctx, 'خطا در ساخت فایل اکسل');
+    if (ctx.mounted) toast(ctx, 'خطا در ساخت اکسل: $e');
+  }
+}
+
+Future<void> exportPdf(BuildContext ctx, String title, List<Store> s, {bool summary = true}) async {
+  try {
+    final font = pw.Font.ttf(await rootBundle.load('assets/Vazirmatn-Regular.ttf'));
+    pw.Widget cell(String t, bool head) => pw.Padding(
+          padding: const pw.EdgeInsets.all(4),
+          child: pw.Text(t, textDirection: pw.TextDirection.rtl, textAlign: pw.TextAlign.center, style: pw.TextStyle(font: font, fontSize: head ? 9 : 8.5)),
+        );
+    pw.Widget table(List<List<String>> rows) => pw.Table(
+          border: pw.TableBorder.all(color: PdfColors.grey600, width: 0.5),
+          children: [
+            for (var i = 0; i < rows.length; i++)
+              pw.TableRow(
+                decoration: i == 0 ? const pw.BoxDecoration(color: PdfColors.grey300) : null,
+                children: rows[i].reversed.map((t) => cell(t, i == 0)).toList(),
+              ),
+          ],
+        );
+    pw.Widget heading(String t, double size) => pw.Text(t, textDirection: pw.TextDirection.rtl, style: pw.TextStyle(font: font, fontSize: size));
+    final doc = pw.Document();
+    doc.addPage(pw.MultiPage(
+      pageFormat: PdfPageFormat.a4.landscape,
+      margin: const pw.EdgeInsets.all(24),
+      textDirection: pw.TextDirection.rtl,
+      theme: pw.ThemeData.withFont(base: font, bold: font),
+      build: (c) => [
+        heading(title, 16),
+        pw.SizedBox(height: 10),
+        if (summary) ...[
+          table(_summaryRows(s)),
+          pw.SizedBox(height: 14),
+        ],
+        heading('لیست بازرسی‌ها (${fa(s.length)} مورد)', 12),
+        pw.SizedBox(height: 6),
+        table([_hdr(), for (var i = 0; i < s.length; i++) _row(i, s[i])]),
+      ],
+    ));
+    final bytes = await doc.save();
+    if (!ctx.mounted) return;
+    await saveAndOpen(ctx, fname(summary ? title : '$title-لیست'), 'pdf', bytes);
+  } catch (e) {
+    if (ctx.mounted) toast(ctx, 'خطا در ساخت PDF: $e');
   }
 }
 
@@ -567,6 +684,21 @@ class _LoginState extends State<LoginPage> {
   final p = TextEditingController(), p2 = TextEditingController();
   String? err;
   final first = db.pass.isEmpty;
+
+  @override
+  void initState() {
+    super.initState();
+    if (db.bio && !first) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => bioLogin());
+    }
+  }
+
+  Future<void> bioLogin() async {
+    final ok = await Bio.auth('برای ورود، اثرانگشت یا چهره‌ی خود را تأیید کنید');
+    if (ok && mounted) {
+      Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const Shell()));
+    }
+  }
 
   void go() {
     if (first) {
@@ -630,6 +762,15 @@ class _LoginState extends State<LoginPage> {
                               onPressed: go,
                               child: Text(first ? 'ذخیره و ورود' : 'ورود', style: const TextStyle(fontSize: 16)),
                             ),
+                            if (db.bio && !first) ...[
+                              const SizedBox(height: 8),
+                              OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+                                onPressed: bioLogin,
+                                icon: const Icon(Icons.fingerprint),
+                                label: const Text('ورود با اثرانگشت / چهره'),
+                              ),
+                            ],
                           ]),
                         ),
                       ]),
@@ -741,7 +882,7 @@ class _DashState extends State<Dashboard> {
     f.end = iso(db.now());
     db.save();
     if (!mounted) return;
-    Navigator.push(context, MaterialPageRoute(builder: (_) => ReportPage(title: titleFor(f.city, f.stores), stores: f.stores)));
+    Navigator.push(context, MaterialPageRoute(builder: (_) => ReportPage(ids: [f.id])));
   }
 
   @override
@@ -767,7 +908,7 @@ class _DashState extends State<Dashboard> {
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text('سلام، ${db.name}', style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold)),
+                    Text(db.name, style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold)),
                     Text('${jFull(now)} · ${hm(now)}', style: const TextStyle(color: Color(0xFFCFE6E3), fontSize: 13)),
                   ]),
                 ),
@@ -833,7 +974,7 @@ class _DashState extends State<Dashboard> {
                 if (last != null) ...[
                   const SizedBox(height: 14),
                   InkWell(
-                    onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ReportPage(title: titleFor(last.city, last.stores), stores: last.stores))),
+                    onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ReportPage(ids: [last.id]))),
                     child: Cd(
                       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                         h2('آخرین گزارش'),
@@ -974,7 +1115,7 @@ class FormPage extends StatelessWidget {
                             f.end = iso(db.now());
                             db.save();
                             if (!context.mounted) return;
-                            Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => ReportPage(title: titleFor(f.city, f.stores), stores: f.stores)));
+                            Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => ReportPage(ids: [f.id])));
                           },
                           child: const Text('پایان فرم'),
                         ),
@@ -1177,25 +1318,141 @@ class _StoreState extends State<StorePage> {
 }
 
 // ───────────────────────── گزارش ─────────────────────────
+class Entry {
+  final FormData f;
+  final int i;
+  Entry(this.f, this.i);
+  Store get s => f.stores[i];
+}
+
+List<Entry> collect(List<String> ids, DateTime? from, DateTime? to) {
+  final out = <Entry>[];
+  for (final id in ids) {
+    final f = db.byId(id);
+    if (f == null) continue;
+    for (var i = 0; i < f.stores.length; i++) {
+      final d = DateTime.parse(f.stores[i].date);
+      if (from != null && d.isBefore(from)) continue;
+      if (to != null && d.isAfter(to)) continue;
+      out.add(Entry(f, i));
+    }
+  }
+  return out;
+}
+
 class ReportPage extends StatelessWidget {
-  final String title;
-  final List<Store> stores;
-  const ReportPage({super.key, required this.title, required this.stores});
+  final List<String> ids;
+  final DateTime? from, to;
+  final String? titleOverride;
+  const ReportPage({super.key, required this.ids, this.from, this.to, this.titleOverride});
+
+  Widget chip(String cat, int i, double? x) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+        decoration: BoxDecoration(color: kBg, borderRadius: BorderRadius.circular(8)),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Container(width: 8, height: 8, decoration: BoxDecoration(color: palOf(i)[1], shape: BoxShape.circle)),
+          const SizedBox(width: 4),
+          Text('$cat ${x == null || x <= 0 ? '—' : fmtN(x)}', style: const TextStyle(fontSize: 11)),
+        ]),
+      );
+
+  Widget list(BuildContext context, List<Entry> es, String title) {
+    final stores = es.map((e) => e.s).toList();
+    return ListView(padding: const EdgeInsets.all(18), children: [
+      Cd(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          h2('${fa(es.length)} بازرسی انجام‌شده'),
+          const Text('خروجی لیست بازرسی‌ها (بدون نمودار):', style: TextStyle(color: kMuted, fontSize: 12)),
+          const SizedBox(height: 8),
+          Row(children: [
+            Expanded(child: OutlinedButton.icon(onPressed: () => exportExcel(context, title, stores, summary: false), icon: const Icon(Icons.table_chart_outlined), label: const Text('اکسل'))),
+            const SizedBox(width: 8),
+            Expanded(child: OutlinedButton.icon(onPressed: () => exportPdf(context, title, stores, summary: false), icon: const Icon(Icons.picture_as_pdf_outlined), label: const Text('PDF'))),
+          ]),
+        ]),
+      ),
+      const SizedBox(height: 12),
+      for (var k = 0; k < es.length; k++)
+        Container(
+          margin: const EdgeInsets.only(bottom: 10),
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14), border: Border.all(color: kLine)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              CircleAvatar(radius: 16, backgroundColor: const Color(0xFFE3F1EF), child: Text(fa(k + 1), style: const TextStyle(color: kTeal, fontWeight: FontWeight.bold, fontSize: 12))),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(es[k].s.name.isEmpty ? 'فروشگاه ${fa(k + 1)}' : es[k].s.name, style: const TextStyle(fontWeight: FontWeight.bold)),
+                  Text(
+                    [if (es[k].s.agent.isNotEmpty) es[k].s.agent, if (es[k].s.code.isNotEmpty) 'کد ${fa(es[k].s.code)}', jNum(DateTime.parse(es[k].s.date))].join(' · '),
+                    style: const TextStyle(fontSize: 12, color: kMuted),
+                  ),
+                ]),
+              ),
+              IconButton(
+                tooltip: 'ویرایش',
+                icon: const Icon(Icons.edit_outlined),
+                onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => StorePage(formId: es[k].f.id, index: es[k].i))),
+              ),
+              IconButton(
+                tooltip: 'حذف',
+                icon: const Icon(Icons.delete_outline, color: kRed),
+                onPressed: () async {
+                  if (await ask(context, 'حذف فروشگاه', 'این بازرسی حذف شود؟ آمار و نمودارها به‌روز می‌شوند.')) {
+                    es[k].f.stores.removeAt(es[k].i);
+                    db.save();
+                  }
+                },
+              ),
+            ]),
+            const SizedBox(height: 8),
+            Wrap(spacing: 6, runSpacing: 6, children: [for (var i = 0; i < db.cats.length; i++) chip(db.cats[i], i, es[k].s.v[db.cats[i]])]),
+          ]),
+        ),
+    ]);
+  }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: appBar(title, actions: [
-          IconButton(
-            tooltip: 'کپی گزارش',
-            icon: const Icon(Icons.copy),
-            onPressed: () {
-              Clipboard.setData(ClipboardData(text: reportText(title, stores)));
-              toast(context, 'گزارش کپی شد');
-            },
-          ),
-          IconButton(tooltip: 'خروجی اکسل', icon: const Icon(Icons.table_chart_outlined), onPressed: () => exportExcel(context, title, stores)),
-        ]),
-        body: ReportView(stores: stores),
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: db,
+        builder: (c, _) {
+          final es = collect(ids, from, to);
+          final stores = es.map((e) => e.s).toList();
+          final cities = ids.map((i) => db.byId(i)?.city).whereType<String>().toSet();
+          final title = titleOverride ?? titleFor(cities.length == 1 ? cities.first : 'چند شهر', stores);
+          return DefaultTabController(
+            length: 2,
+            child: Scaffold(
+              appBar: AppBar(
+                backgroundColor: kDeep,
+                foregroundColor: Colors.white,
+                title: Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                actions: [
+                  IconButton(
+                    tooltip: 'کپی گزارش',
+                    icon: const Icon(Icons.copy),
+                    onPressed: () {
+                      Clipboard.setData(ClipboardData(text: reportText(title, stores)));
+                      toast(c, 'گزارش کپی شد');
+                    },
+                  ),
+                  IconButton(tooltip: 'اکسل کامل', icon: const Icon(Icons.table_chart_outlined), onPressed: () => exportExcel(c, title, stores)),
+                  IconButton(tooltip: 'PDF کامل', icon: const Icon(Icons.picture_as_pdf_outlined), onPressed: () => exportPdf(c, title, stores)),
+                ],
+                bottom: const TabBar(
+                  labelColor: Colors.white,
+                  unselectedLabelColor: Color(0xB3FFFFFF),
+                  indicatorColor: Colors.white,
+                  tabs: [Tab(text: 'بازرسی‌های انجام‌شده'), Tab(text: 'نمودارها')],
+                ),
+              ),
+              body: es.isEmpty
+                  ? const Center(child: Text('بازرسی‌ای وجود ندارد', style: TextStyle(color: kMuted)))
+                  : TabBarView(children: [list(c, es, title), ReportView(stores: stores)]),
+            ),
+          );
+        },
       );
 }
 
@@ -1236,19 +1493,7 @@ class _RVState extends State<ReportView> {
     final sst = calc(s, sel!);
     final absent = sst.total - sst.present;
 
-    // روند روزانه‌ی محصول انتخاب‌شده
-    final byDay = <String, List<Store>>{};
-    for (final st in s) {
-      byDay.putIfAbsent(st.date, () => []).add(st);
-    }
-    final days = byDay.keys.toList()..sort();
-    final spots = <FlSpot>[];
-    final dayLabels = <String>[];
-    for (final d in days) {
-      final a = calc(byDay[d]!, sel!).avg;
-      dayLabels.add(fa('${toJ(DateTime.parse(d))[2]}/${toJ(DateTime.parse(d))[1]}'));
-      if (a != null) spots.add(FlSpot((dayLabels.length - 1).toDouble(), double.parse(a.toStringAsFixed(1))));
-    }
+    final days = s.map((e) => e.date).toSet();
 
     final dd = DropdownButton<String>(
       isExpanded: true,
@@ -1318,54 +1563,38 @@ class _RVState extends State<ReportView> {
       const SizedBox(height: 14),
       Cd(
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          h2('روند روزانه: $sel'),
-          if (spots.isEmpty)
-            const Padding(padding: EdgeInsets.all(20), child: Center(child: Text('داده‌ای نیست')))
-          else
-            SizedBox(
-              height: 220,
-              child: LineChart(LineChartData(
-                minX: 0,
-                maxX: dayLabels.length > 1 ? (dayLabels.length - 1).toDouble() : 1,
-                minY: 0,
-                maxY: 100,
-                borderData: FlBorderData(show: false),
-                gridData: const FlGridData(show: true, drawVerticalLine: false, horizontalInterval: 25),
-                titlesData: FlTitlesData(
-                  topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-                  rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-                  leftTitles: AxisTitles(
-                    sideTitles: SideTitles(showTitles: true, reservedSize: 34, interval: 25, getTitlesWidget: (v, m) => Text(fa(v.toInt()), style: const TextStyle(fontSize: 10))),
-                  ),
-                  bottomTitles: AxisTitles(
-                    sideTitles: SideTitles(
-                      showTitles: true,
-                      reservedSize: 26,
-                      interval: 1,
-                      getTitlesWidget: (v, m) {
-                        final i = v.toInt();
-                        if (v != i.toDouble() || i < 0 || i >= dayLabels.length) return const SizedBox();
-                        return Padding(padding: const EdgeInsets.only(top: 6), child: Text(dayLabels[i], style: const TextStyle(fontSize: 10)));
-                      },
-                    ),
-                  ),
-                ),
-                lineBarsData: [
-                  LineChartBarData(
-                    spots: spots,
-                    isCurved: false,
-                    barWidth: 3,
-                    gradient: LinearGradient(colors: [palOf(selIdx)[0], palOf(selIdx)[2]]),
-                    dotData: const FlDotData(show: true),
-                    belowBarData: BarAreaData(show: true, color: const Color(0x1F0F766E)),
-                  ),
-                ],
-              )),
-            ),
+          h2('حضور محصولات از ${fa(s.length)} بازرسی'),
+          for (var i = 0; i < cats.length; i++) _presBar(cats[i], calc(s, cats[i]).present, s.length, palOf(i)),
         ]),
       ),
     ]);
   }
+
+  Widget _presBar(String name, int present, int total, List<Color> pal) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Row(children: [
+          SizedBox(width: 96, child: Text(name, style: const TextStyle(fontSize: 13))),
+          Expanded(
+            child: Container(
+              height: 12,
+              decoration: BoxDecoration(color: const Color(0xFFE6EAE6), borderRadius: BorderRadius.circular(6)),
+              alignment: AlignmentDirectional.centerStart,
+              child: (total == 0 || present == 0)
+                  ? null
+                  : FractionallySizedBox(
+                      widthFactor: (present / total).clamp(0.0, 1.0),
+                      child: Container(
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(6),
+                          gradient: LinearGradient(begin: Alignment.centerRight, end: Alignment.centerLeft, colors: [pal[0], pal[2]]),
+                        ),
+                      ),
+                    ),
+            ),
+          ),
+          SizedBox(width: 64, child: Text('${fa(present)} از ${fa(total)}', textAlign: TextAlign.end, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12))),
+        ]),
+      );
 
   Widget _tile(String v, String l) => Container(
         padding: const EdgeInsets.all(12),
@@ -1430,22 +1659,17 @@ class _ArchiveState extends State<ArchivePage> {
 
   void rangeReport() {
     final city = q.text.trim();
-    final list = <Store>[];
+    final ids = <String>[];
     for (final f in db.closedForms) {
       if (city.isNotEmpty && !lat(f.city).contains(lat(city))) continue;
-      for (final s in f.stores) {
-        final d = DateTime.parse(s.date);
-        if (from != null && d.isBefore(from!)) continue;
-        if (to != null && d.isAfter(to!)) continue;
-        list.add(s);
-      }
+      ids.add(f.id);
     }
-    if (list.isEmpty) {
+    if (collect(ids, from, to).isEmpty) {
       toast(context, 'در این بازه فروشگاهی ثبت نشده');
       return;
     }
     final t = 'گزارش ${from == null ? '' : 'از ${jNum(from!)} '}${to == null ? '' : 'تا ${jNum(to!)}'}${city.isEmpty ? '' : ' $city'}'.trim();
-    Navigator.push(context, MaterialPageRoute(builder: (_) => ReportPage(title: t, stores: list)));
+    Navigator.push(context, MaterialPageRoute(builder: (_) => ReportPage(ids: ids, from: from, to: to, titleOverride: t)));
   }
 
   @override
@@ -1486,7 +1710,7 @@ class _ArchiveState extends State<ArchivePage> {
                   child: ListTile(
                     title: Text(titleFor(f.city, f.stores)),
                     subtitle: Text('${fa(f.stores.length)} فروشگاه · ${jNum(DateTime.parse(f.start))} تا ${f.end == null ? '' : jNum(DateTime.parse(f.end!))}', style: const TextStyle(fontSize: 12)),
-                    onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ReportPage(title: titleFor(f.city, f.stores), stores: f.stores))),
+                    onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ReportPage(ids: [f.id]))),
                     trailing: IconButton(
                       icon: const Icon(Icons.delete_outline, color: kRed),
                       onPressed: () async {
@@ -1822,6 +2046,30 @@ class _SettingsState extends State<SettingsPage> {
               Cd(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   h2('رمز عبور'),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('ورود با اثرانگشت / چهره'),
+                    value: db.bio,
+                    onChanged: (v) async {
+                      if (v) {
+                        final sup = await Bio.supported();
+                        if (!mounted) return;
+                        if (!sup) {
+                          toast(context, 'قفل صفحه یا اثرانگشت/چهره روی گوشی فعال نیست');
+                          return;
+                        }
+                        final ok = await Bio.auth('برای فعال‌سازی، اثرانگشت یا چهره‌ی خود را تأیید کنید');
+                        if (!mounted) return;
+                        if (!ok) {
+                          toast(context, 'تأیید انجام نشد');
+                          return;
+                        }
+                      }
+                      db.bio = v;
+                      db.save();
+                    },
+                  ),
+                  const SizedBox(height: 8),
                   TextField(controller: cur, obscureText: true, decoration: const InputDecoration(labelText: 'رمز فعلی')),
                   const SizedBox(height: 8),
                   TextField(controller: np, obscureText: true, decoration: const InputDecoration(labelText: 'رمز جدید')),
