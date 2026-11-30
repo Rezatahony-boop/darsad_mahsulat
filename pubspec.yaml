@@ -1,26 +1,65 @@
-name: darsad_mahsulat
-description: سامانه درصد محصولات
-publish_to: 'none'
-version: 1.0.0+1
+name: Build APK
 
-environment:
-  sdk: '>=3.4.0 <4.0.0'
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
 
-dependencies:
-  flutter:
-    sdk: flutter
-  shared_preferences: ^2.3.5
-  fl_chart: ^0.69.2
-  image_picker: ^1.1.2
-  file_picker: ^8.1.7
-  share_plus: ^10.1.4
-  path_provider: ^2.1.5
-  excel: ^4.0.6
-  local_auth: ^2.3.0
-  open_filex: ^4.5.0
-  pdf: ^3.11.1
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
 
-flutter:
-  uses-material-design: true
-  assets:
-    - assets/
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.29.3
+          cache: true
+
+      - name: Create Flutter project and copy sources
+        run: |
+          flutter create --org com.samaneh --project-name darsad_mahsulat --platforms android build_app
+          cp pubspec.yaml build_app/pubspec.yaml
+          rm -rf build_app/lib
+          cp -r lib build_app/lib
+          mkdir -p build_app/assets
+          touch build_app/assets/.keep
+          if [ -d assets ]; then cp -r assets/. build_app/assets/; fi
+
+      - name: Download Persian font for PDF
+        run: |
+          curl -fL --retry 3 -o build_app/assets/Vazirmatn-Regular.ttf https://raw.githubusercontent.com/rastikerdar/vazirmatn/master/fonts/ttf/Vazirmatn-Regular.ttf || echo "font download failed"
+          ls -la build_app/assets
+
+      - name: Android settings
+        working-directory: build_app
+        run: |
+          sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 35/' android/app/build.gradle.kts
+          sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 23/' android/app/build.gradle.kts
+          sed -i 's/ndkVersion = flutter.ndkVersion/ndkVersion = "27.0.12077973"/' android/app/build.gradle.kts
+          sed -i 's/android:label="[^"]*"/android:label="سامانه درصد محصولات"/' android/app/src/main/AndroidManifest.xml
+          sed -i 's#<application#<uses-permission android:name="android.permission.USE_BIOMETRIC"/>\n    <uses-permission android:name="android.permission.USE_FINGERPRINT"/>\n    <application#' android/app/src/main/AndroidManifest.xml
+          MA=$(find android/app/src/main/kotlin -name MainActivity.kt)
+          printf 'package com.samaneh.darsad_mahsulat\n\nimport io.flutter.embedding.android.FlutterFragmentActivity\n\nclass MainActivity : FlutterFragmentActivity()\n' > "$MA"
+          grep -n "compileSdk\|minSdk\|ndkVersion" android/app/build.gradle.kts
+          grep -n "uses-permission" android/app/src/main/AndroidManifest.xml
+
+      - name: Build release APK
+        working-directory: build_app
+        run: |
+          flutter pub get
+          flutter build apk --release
+
+      - name: Rename APK
+        run: cp build_app/build/app/outputs/flutter-apk/app-release.apk darsad_mahsulat.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: darsad_mahsulat-apk
+          path: darsad_mahsulat.apk
