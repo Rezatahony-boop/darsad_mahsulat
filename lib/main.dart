@@ -722,11 +722,27 @@ class _LoginState extends State<LoginPage> {
   @override
   Widget build(BuildContext context) => Scaffold(
         body: Stack(fit: StackFit.expand, children: [
-          // عکس خودتان را با نام login_bg.jpg داخل پوشه assets بگذارید
-          Image.asset('assets/login_bg.jpg', fit: BoxFit.cover, errorBuilder: (c, e, s) => Container(color: kDeep)),
+          // عکس صفحه ورود: assets/flag.png
+          Container(color: const Color(0xFF000B1C)),
+          Align(
+            alignment: Alignment.topCenter,
+            child: Padding(
+              padding: const EdgeInsets.only(top: 130),
+              child: ShaderMask(
+                blendMode: BlendMode.dstIn,
+                shaderCallback: (r) => const LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Color(0x00000000), Color(0xFF000000), Color(0xFF000000), Color(0x00000000)],
+                  stops: [0.0, 0.14, 0.86, 1.0],
+                ).createShader(r),
+                child: Image.asset('assets/flag.png', fit: BoxFit.contain, width: double.infinity, errorBuilder: (c, e, s) => const SizedBox()),
+              ),
+            ),
+          ),
           Container(
             decoration: const BoxDecoration(
-              gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0x1A06302D), Color(0xCC06302D)]),
+              gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0x00000B1C), Color(0xCC000B1C)]),
             ),
           ),
           SafeArea(
