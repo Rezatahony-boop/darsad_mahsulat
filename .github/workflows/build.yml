@@ -32,6 +32,11 @@ jobs:
           touch build_app/assets/.keep
           if [ -d assets ]; then cp -r assets/. build_app/assets/; fi
 
+      - name: Download Persian font for PDF
+        run: |
+          curl -fL --retry 3 -o build_app/assets/Vazirmatn-Regular.ttf https://raw.githubusercontent.com/rastikerdar/vazirmatn/master/fonts/ttf/Vazirmatn-Regular.ttf || echo "font download failed"
+          ls -la build_app/assets
+
       - name: Android settings
         working-directory: build_app
         run: |
@@ -39,7 +44,11 @@ jobs:
           sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 23/' android/app/build.gradle.kts
           sed -i 's/ndkVersion = flutter.ndkVersion/ndkVersion = "27.0.12077973"/' android/app/build.gradle.kts
           sed -i 's/android:label="[^"]*"/android:label="سامانه درصد محصولات"/' android/app/src/main/AndroidManifest.xml
+          sed -i 's#<application#<uses-permission android:name="android.permission.USE_BIOMETRIC"/>\n    <uses-permission android:name="android.permission.USE_FINGERPRINT"/>\n    <application#' android/app/src/main/AndroidManifest.xml
+          MA=$(find android/app/src/main/kotlin -name MainActivity.kt)
+          printf 'package com.samaneh.darsad_mahsulat\n\nimport io.flutter.embedding.android.FlutterFragmentActivity\n\nclass MainActivity : FlutterFragmentActivity()\n' > "$MA"
           grep -n "compileSdk\|minSdk\|ndkVersion" android/app/build.gradle.kts
+          grep -n "uses-permission" android/app/src/main/AndroidManifest.xml
 
       - name: Build release APK
         working-directory: build_app
